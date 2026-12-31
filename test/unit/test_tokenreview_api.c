@@ -22,6 +22,7 @@ static size_t (*captured_write_fn)(void*, size_t, size_t, void*) = NULL;
 static void *captured_write_data = NULL;
 static const char *mock_response_json = NULL;
 static long mock_http_code = 200;
+static char captured_postfields[4096];
 
 /* ========================================================================
  * __wrap_ functions for curl
@@ -44,6 +45,9 @@ CURLcode __wrap_curl_easy_setopt(CURL *curl, CURLoption option, ...) {
         captured_write_fn = va_arg(ap, void*);
     } else if (option == CURLOPT_WRITEDATA) {
         captured_write_data = va_arg(ap, void*);
+    } else if (option == CURLOPT_POSTFIELDS) {
+        const char *body = va_arg(ap, const char*);
+        snprintf(captured_postfields, sizeof(captured_postfields), "%s", body);
     }
 
     va_end(ap);
@@ -161,6 +165,7 @@ static int test_setup(void **state) {
     captured_write_data = NULL;
     mock_response_json = NULL;
     mock_http_code = 200;
+    captured_postfields[0] = '\0';
     mock_file_content = NULL;
     mock_file_size = 0;
     mock_file_pos = 0;
@@ -180,6 +185,7 @@ static void test_config_init_default(void **state) {
     assert_string_equal(config.ca_cert_path, "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt");
     assert_string_equal(config.token_path, "/var/run/secrets/kubernetes.io/serviceaccount/token");
     assert_int_equal(config.timeout_seconds, 10);
+    assert_null(config.audience);
 }
 
 /* ========================================================================
@@ -252,6 +258,21 @@ static void test_parse_username_null_inputs(void **state) {
 #define NO_USER_RESPONSE \
     "{\"status\":{\"authenticated\":true}}"
 
+#define AUDIENCE_RESPONSE \
+    "{\"status\":{\"authenticated\":true,\"user\":{" \
+    "\"username\":\"system:serviceaccount:default:myapp\"," \
+    "\"uid\":\"test-uid-123\"},\"audiences\":[\"mariadb\"]}}"
+
+#define NUL_AUDIENCE_RESPONSE \
+    "{\"status\":{\"authenticated\":true,\"user\":{" \
+    "\"username\":\"system:serviceaccount:default:myapp\"," \
+    "\"uid\":\"test-uid-123\"},\"audiences\":[\"mariadb\\u0000x\",7]}}"
+
+#define OTHER_AUDIENCE_RESPONSE \
+    "{\"status\":{\"authenticated\":true,\"user\":{" \
+    "\"username\":\"system:serviceaccount:default:myapp\"," \
+    "\"uid\":\"test-uid-123\"},\"audiences\":[\"other\"]}}"
+
 static void test_validate_token_happy_path(void **state) {
     (void)state;
     k8s_token_info_t info;
@@ -279,6 +300,9 @@ static void test_validate_token_happy_path(void **state) {
     assert_string_equal(info.service_account, "myapp");
     assert_string_equal(info.uid, "test-uid-123");
     assert_true(info.validated_at > 0);
+
+    /* Without an audience, the request leaves spec.audiences out */
+    assert_null(strstr(captured_postfields, "audiences"));
 }
 
 static void test_validate_token_unauthenticated(void **state) {
@@ -427,6 +451,67 @@ static void test_validate_token_missing_user(void **state) {
     assert_int_equal(ret, 0);
 }
 
+/* Run k8s_validate_token with audience "mariadb" against a mocked response */
+static int validate_with_audience(const char *response_json, k8s_token_info_t *info) {
+    k8s_config_t config;
+    k8s_config_init_default(&config);
+    config.audience = "mariadb";
+
+    setup_mock_file("sa-token-data");
+    will_return(__wrap_fopen, (FILE*)0xDEAD);
+    will_return(__wrap_curl_easy_init, (CURL*)0xBEEF);
+
+    mock_response_json = response_json;
+    mock_http_code = 201;
+    will_return(__wrap_curl_easy_perform, CURLE_OK);
+
+    return k8s_validate_token("test-token", info, &config);
+}
+
+static void test_validate_token_audience_confirmed(void **state) {
+    (void)state;
+    k8s_token_info_t info;
+
+    int ret = validate_with_audience(AUDIENCE_RESPONSE, &info);
+    assert_int_equal(ret, 1);
+    assert_int_equal(info.authenticated, 1);
+    assert_string_equal(info.namespace, "default");
+    assert_string_equal(info.service_account, "myapp");
+    assert_non_null(strstr(captured_postfields, "\"audiences\""));
+    assert_non_null(strstr(captured_postfields, "\"mariadb\""));
+}
+
+static void test_validate_token_audience_not_in_status(void **state) {
+    (void)state;
+    k8s_token_info_t info;
+
+    /* An API server that ignored spec.audiences: authenticated for its own
+     * audience, with no status.audiences */
+    int ret = validate_with_audience(VALID_RESPONSE, &info);
+    assert_int_equal(ret, 0);
+    assert_int_equal(info.authenticated, 0);
+}
+
+static void test_validate_token_audience_mismatch(void **state) {
+    (void)state;
+    k8s_token_info_t info;
+
+    int ret = validate_with_audience(OTHER_AUDIENCE_RESPONSE, &info);
+    assert_int_equal(ret, 0);
+    assert_int_equal(info.authenticated, 0);
+}
+
+static void test_validate_token_audience_embedded_nul(void **state) {
+    (void)state;
+    k8s_token_info_t info;
+
+    /* "mariadb\u0000x" decodes to bytes that start with "mariadb\0", and a
+     * non-string element is skipped */
+    int ret = validate_with_audience(NUL_AUDIENCE_RESPONSE, &info);
+    assert_int_equal(ret, 0);
+    assert_int_equal(info.authenticated, 0);
+}
+
 static void test_validate_token_null_token(void **state) {
     (void)state;
     k8s_token_info_t info;
@@ -485,6 +570,10 @@ int main(void) {
         cmocka_unit_test_setup(test_validate_token_malformed_json, test_setup),
         cmocka_unit_test_setup(test_validate_token_missing_status, test_setup),
         cmocka_unit_test_setup(test_validate_token_missing_user, test_setup),
+        cmocka_unit_test_setup(test_validate_token_audience_confirmed, test_setup),
+        cmocka_unit_test_setup(test_validate_token_audience_not_in_status, test_setup),
+        cmocka_unit_test_setup(test_validate_token_audience_mismatch, test_setup),
+        cmocka_unit_test_setup(test_validate_token_audience_embedded_nul, test_setup),
         cmocka_unit_test_setup(test_validate_token_null_token, test_setup),
         cmocka_unit_test_setup(test_validate_token_null_info, test_setup),
         cmocka_unit_test_setup(test_validate_token_sa_file_unreadable, test_setup),

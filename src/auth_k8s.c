@@ -20,12 +20,13 @@
  * Plugin system variables
  *
  * Exposed as auth_k8s_api_url, auth_k8s_ca_path, auth_k8s_token_path,
- * auth_k8s_timeout. All are READONLY (set via my.cnf or command line only).
+ * auth_k8s_timeout, auth_k8s_audience. All are READONLY (set via my.cnf or command line only).
  */
 static char *opt_api_url = NULL;
 static char *opt_ca_path = NULL;
 static char *opt_token_path = NULL;
 static int opt_timeout = 10;
+static char *opt_audience = NULL;
 
 static MYSQL_SYSVAR_STR(api_url, opt_api_url,
     PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_READONLY,
@@ -51,11 +52,18 @@ static MYSQL_SYSVAR_INT(timeout, opt_timeout,
     NULL, NULL,
     10, 1, 300, 1);
 
+static MYSQL_SYSVAR_STR(audience, opt_audience,
+    PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_READONLY,
+    "Audience that client tokens must be for; empty means the API server's own",
+    NULL, NULL,
+    "");
+
 static struct st_mysql_sys_var *auth_k8s_sys_vars[] = {
     MYSQL_SYSVAR(api_url),
     MYSQL_SYSVAR(ca_path),
     MYSQL_SYSVAR(token_path),
     MYSQL_SYSVAR(timeout),
+    MYSQL_SYSVAR(audience),
     NULL
 };
 
@@ -120,6 +128,7 @@ static int auth_k8s_server(MYSQL_PLUGIN_VIO *vio, MYSQL_SERVER_AUTH_INFO *info)
     config.ca_cert_path = opt_ca_path;
     config.token_path = opt_token_path;
     config.timeout_seconds = opt_timeout;
+    config.audience = opt_audience;
 
     /* Validate token with Kubernetes TokenReview API */
     k8s_token_info_t token_info;

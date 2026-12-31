@@ -78,6 +78,34 @@ void k8s_config_init_default(k8s_config_t *config) {
     config->ca_cert_path = DEFAULT_CA_CERT;
     config->token_path = DEFAULT_TOKEN_PATH;
     config->timeout_seconds = DEFAULT_TIMEOUT;
+    config->audience = NULL;
+}
+
+/**
+ * Check that a TokenReview status lists the given audience
+ */
+static int status_has_audience(json_object *status_obj, const char *audience) {
+    json_object *audiences_obj = NULL;
+    if (!json_object_object_get_ex(status_obj, "audiences", &audiences_obj) ||
+        !json_object_is_type(audiences_obj, json_type_array)) {
+        return 0;
+    }
+
+    size_t audience_len = strlen(audience);
+    size_t n = json_object_array_length(audiences_obj);
+    for (size_t i = 0; i < n; i++) {
+        json_object *aud_obj = json_object_array_get_idx(audiences_obj, i);
+        if (!json_object_is_type(aud_obj, json_type_string)) {
+            continue;
+        }
+        /* May contain NUL byte inside the string, so compare decoded length too. */
+        const char *aud = json_object_get_string(aud_obj);
+        if ((size_t)json_object_get_string_len(aud_obj) == audience_len &&
+            memcmp(aud, audience, audience_len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int k8s_parse_username(const char *username, char *namespace, size_t namespace_len,
@@ -146,6 +174,12 @@ int k8s_validate_token(const char *token, k8s_token_info_t *info, const k8s_conf
     json_object_object_add(request_obj, "kind",
                           json_object_new_string("TokenReview"));
     json_object_object_add(spec_obj, "token", json_object_new_string(token));
+    int check_audience = config->audience && config->audience[0];
+    if (check_audience) {
+        json_object *audiences_obj = json_object_new_array();
+        json_object_array_add(audiences_obj, json_object_new_string(config->audience));
+        json_object_object_add(spec_obj, "audiences", audiences_obj);
+    }
     json_object_object_add(request_obj, "spec", spec_obj);
 
     const char *request_json = json_object_to_json_string(request_obj);
@@ -230,6 +264,15 @@ int k8s_validate_token(const char *token, k8s_token_info_t *info, const k8s_conf
 
     if (!info->authenticated) {
         fprintf(stderr, "K8s Auth: Token authentication failed\n");
+        goto cleanup;
+    }
+
+    /* An API server that ignores spec.audiences would authenticate the token
+     * for its own audience and leave status.audiences out, so require the
+     * audience to be listed there. */
+    if (check_audience && !status_has_audience(status_obj, config->audience)) {
+        fprintf(stderr, "K8s Auth: Token is not valid for audience '%s'\n", config->audience);
+        info->authenticated = 0;
         goto cleanup;
     }
 
