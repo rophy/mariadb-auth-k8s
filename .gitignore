@@ -24,3 +24,7 @@ temp/
 
 # MariaDB header tarballs (downloaded via make init)
 include/mariadb-*-headers.tar.gz
+
+# Release and distribution
+src/version.h
+dist/

@@ -87,6 +87,7 @@ plugin_load_add = auth_k8s
 | `auth_k8s_token_path` | `/var/run/secrets/kubernetes.io/serviceaccount/token` | Path to ServiceAccount token for TokenReview calls |
 | `auth_k8s_ca_path` | `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt` | Path to Kubernetes CA certificate |
 | `auth_k8s_timeout` | `10` | HTTP timeout in seconds |
+| `auth_k8s_audience` | (empty) | Audience that client tokens must be for, e.g. `mariadb`; empty means the API server's own audience |
 
 All variables are read-only (set via config file or command line only).
 
@@ -147,6 +148,17 @@ TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
 mysql -h mariadb -u 'namespace/serviceaccount' -p"$TOKEN"
 ```
 
+With `auth_k8s_audience` set, clients must send a token for that audience
+instead of the pod's default token, e.g. from a projected volume:
+
+```yaml
+volumes:
+  - name: mariadb-token
+    projected:
+      sources:
+        - serviceAccountToken: {audience: mariadb, expirationSeconds: 3600, path: token}
+```
+
 ## Project Structure
 
 ```
@@ -171,6 +183,7 @@ The plugin uses `mysql_clear_password` via auth switch. Most SDKs work out of th
 - **Token revocation**: TokenReview API checks token validity in real-time; deleted ServiceAccounts are immediately rejected
 - **Transport**: Use TLS/SSL in production (tokens sent as cleartext password)
 - **Token lifetime**: Use short-lived tokens via projected volumes or `kubectl create token --duration`
+- **Token audience**: Set `auth_k8s_audience`. Without it, clients send tokens for the API server's audience, so whoever sees a token (the MariaDB server, its logs, the network without TLS) can use it against the Kubernetes API as that ServiceAccount. With it, the plugin asks TokenReview to check that audience and rejects tokens for any other, including the API server's.
 
 ## Troubleshooting
 

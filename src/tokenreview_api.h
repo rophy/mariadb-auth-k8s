@@ -36,6 +36,7 @@ typedef struct {
     const char *ca_cert_path;    /* Path to CA certificate (default: /var/run/secrets/.../ca.crt) */
     const char *token_path;      /* Path to service account token for auth (default: /var/run/.../token) */
     int timeout_seconds;         /* HTTP timeout (default: 10) */
+    const char *audience;        /* Audience tokens must be for; NULL or empty means the API server's (default: NULL) */
 } k8s_config_t;
 
 /**
@@ -49,7 +50,8 @@ void k8s_config_init_default(k8s_config_t *config);
  * Validate a Kubernetes ServiceAccount token using TokenReview API
  *
  * This function calls the Kubernetes TokenReview API to validate the provided
- * token and extract ServiceAccount information.
+ * token and extract ServiceAccount information. If config->audience is set,
+ * the token must be valid for that audience.
  *
  * @param token The JWT token to validate
  * @param info Output structure to store token information

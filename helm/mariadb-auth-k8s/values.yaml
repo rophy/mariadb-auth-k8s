@@ -10,6 +10,8 @@ auth_k8s:
   ca_path: /var/run/secrets/tokenreviewer/ca.crt
   token_path: /var/run/secrets/tokenreviewer/token
   timeout: 10
+  # Audience that client tokens must be for; empty means the API server's.
+  audience: ""
 
 tokenreviewer:
   secretName: tokenreviewer-token

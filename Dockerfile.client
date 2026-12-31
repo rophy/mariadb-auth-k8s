@@ -1,7 +1,7 @@
 # NEW SDK versions — tests compatibility with latest client libraries
 # Go 1.24 + go-sql-driver latest, PyMySQL latest, mysql2 latest, Connector/J 3.x
 
-FROM golang:1.24-bookworm AS go-builder
+FROM golang:1.27 AS go-builder
 COPY test/e2e/scripts/go_mysql_test.go /build/main.go
 WORKDIR /build
 RUN go mod init mysql-test && \
